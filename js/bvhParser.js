@@ -254,3 +254,153 @@ function updateJointMatrices(joint, frameData, jointsMap) {
         updateJointMatrices(child, frameData, jointsMap);
     });
 }
+
+/**
+ * Prepended calibration / T-pose frame handling.
+ *
+ * Some BVH converters prepend a calibration pose as motion row 0. Bruce Hahne's
+ * CMU Mocap BVH conversion does this: row 0 is a fixed reference pose in which
+ * most rotation channels are 0 but a few carry fixed offsets (LeftUpLeg.Zrotation
+ * -21, RightUpLeg.Zrotation 21, Neck.Xrotation -16, Neck1.Xrotation 21,
+ * Head.Xrotation 11, LeftArm.Zrotation -8, RightArm.Zrotation 8), and the root
+ * position is copied from row 1. Other tools prepend an all-zero-rotation bind pose.
+ *
+ * Detection only flags row 0. Nothing is removed unless the user enables
+ * "Exclude calibration frame" (skipCalibrationFrame).
+ */
+const CMU_CALIBRATION_POSE = {
+    "LeftUpLeg.Zrotation": -21.0,
+    "RightUpLeg.Zrotation": 21.0,
+    "Neck.Xrotation": -16.0,
+    "Neck1.Xrotation": 21.0,
+    "Head.Xrotation": 11.0,
+    "LeftArm.Zrotation": -8.0,
+    "RightArm.Zrotation": 8.0
+};
+const CALIBRATION_ZERO_TOL = 1e-6;
+const CMU_POSE_TOL = 1e-3;
+
+/** Channel names "Joint.Channel" in file order, with their column index. */
+function listBVHChannels(bvhData) {
+    const out = [];
+    bvhData.jointOrder.forEach(name => {
+        const joint = bvhData.joints[name];
+        joint.channels.forEach(ch => {
+            out.push({ name: name + "." + ch, joint: name, channel: ch, index: joint.channelIndices[ch] });
+        });
+    });
+    out.sort((a, b) => a.index - b.index);
+    return out;
+}
+
+/**
+ * Flags row 0 when it looks like a prepended calibration frame.
+ * @returns {{flagged: boolean, detection: string, reason: string}}
+ */
+function detectCalibrationFrame(bvhData) {
+    const rows = bvhData.motionData;
+    if (!rows || rows.length < 2) {
+        return { flagged: false, detection: "none", reason: "fewer than 2 motion rows" };
+    }
+    const channels = listBVHChannels(bvhData);
+    const rot = channels.filter(c => c.channel.toLowerCase().endsWith("rotation"));
+    const pos = channels.filter(c => c.channel.toLowerCase().endsWith("position"));
+    const row0 = rows[0];
+    const row1 = rows[1];
+    const row1HasRotation = rot.some(c => Math.abs(row1[c.index]) > CALIBRATION_ZERO_TOL);
+
+    const names = new Set(channels.map(c => c.name));
+    const hasCmuJoints = Object.keys(CMU_CALIBRATION_POSE).every(n => names.has(n));
+    if (hasCmuJoints && row1HasRotation) {
+        const matches = rot.every(c => {
+            const expected = (c.name in CMU_CALIBRATION_POSE) ? CMU_CALIBRATION_POSE[c.name] : 0.0;
+            return Math.abs(row0[c.index] - expected) <= CMU_POSE_TOL;
+        });
+        if (matches) {
+            const rootCopied = pos.every(c => Math.abs(row0[c.index] - row1[c.index]) <= CALIBRATION_ZERO_TOL);
+            return {
+                flagged: true,
+                detection: "cmu_prepended_calibration_pose",
+                reason: "row 0 equals the fixed CMU calibration pose (LeftUpLeg.Zrotation -21, RightUpLeg.Zrotation 21, Neck.Xrotation -16, Neck1.Xrotation 21, Head.Xrotation 11, LeftArm.Zrotation -8, RightArm.Zrotation 8, other rotations 0)" + (rootCopied ? "; root position equals row 1" : "")
+            };
+        }
+    }
+
+    if (row1HasRotation && rot.every(c => Math.abs(row0[c.index]) <= CALIBRATION_ZERO_TOL)) {
+        return {
+            flagged: true,
+            detection: "zero_rotation_bind_pose",
+            reason: "all row 0 rotation channels are 0 while row 1 contains rotations"
+        };
+    }
+    return { flagged: false, detection: "none", reason: "row 0 does not match a known prepended calibration pose" };
+}
+
+/**
+ * Describes which source rows are analysed.
+ * sourceFrame is always the 0-based row index in the BVH MOTION block.
+ * When the calibration frame is excluded, time starts at 0.0 on source frame 1.
+ */
+function calibrationFrameScope(bvhData, skipCalibrationFrame) {
+    const detection = detectCalibrationFrame(bvhData);
+    const excluded = Boolean(skipCalibrationFrame && detection.flagged);
+    const firstSourceFrame = excluded ? 1 : 0;
+    return {
+        detection: detection,
+        calibrationFrameExcluded: excluded,
+        firstSourceFrame: firstSourceFrame,
+        analysedRows: bvhData.motionData.length - firstSourceFrame,
+        sourceRows: bvhData.motionData.length,
+        timeForSourceFrame: function (sourceFrame) {
+            return (sourceFrame - firstSourceFrame) * bvhData.frameTime;
+        }
+    };
+}
+
+function round2(x) {
+    const v = Math.round(x * 100) / 100;
+    return v === 0 ? 0 : v;
+}
+
+/**
+ * Raw Euler channel ranges (degrees, as stored in the BVH) for every rotation
+ * channel, for all rows and for motion rows (row 0 excluded when flagged).
+ * These are raw Euler channels, not anatomical joint angles or anatomical ROM.
+ */
+function rawEulerChannelRanges(bvhData) {
+    const detection = detectCalibrationFrame(bvhData);
+    const start = detection.flagged ? 1 : 0;
+    const rows = bvhData.motionData;
+    return listBVHChannels(bvhData)
+        .filter(c => c.channel.toLowerCase().endsWith("rotation"))
+        .map(c => {
+            const all = rows.map(r => r[c.index]);
+            const motion = all.slice(start);
+            const aMin = Math.min(...all), aMax = Math.max(...all);
+            const mMin = Math.min(...motion), mMax = Math.max(...motion);
+            return {
+                joint: c.joint,
+                channel: c.channel,
+                valueType: "raw_euler_channel_deg",
+                allRowsCount: all.length,
+                allRowsMinDeg: round2(aMin),
+                allRowsMaxDeg: round2(aMax),
+                allRowsRangeDeg: round2(aMax - aMin),
+                motionRowsCount: motion.length,
+                motionRowsFirstSourceFrame: start,
+                motionRowsMinDeg: round2(mMin),
+                motionRowsMaxDeg: round2(mMax),
+                motionRowsRangeDeg: round2(mMax - mMin)
+            };
+        });
+}
+
+if (typeof module !== "undefined" && module.exports) {
+    module.exports = {
+        parseBVH,
+        listBVHChannels,
+        detectCalibrationFrame,
+        calibrationFrameScope,
+        rawEulerChannelRanges
+    };
+}

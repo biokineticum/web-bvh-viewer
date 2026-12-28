@@ -272,6 +272,13 @@
                 <!-- Range of Motion Metrics -->
                 <div class="biomech-section">
                     <div class="section-title">RANGE OF MOTION (ROM)</div>
+                    <div class="calibration-frame-control" id="calibration-frame-control" hidden>
+                        <label for="skip-calibration-frame-toggle" title="Row 0 of some BVH files (for example Bruce Hahne's CMU Mocap conversion) is a prepended calibration / T-pose, not a motion sample.">
+                            <input type="checkbox" id="skip-calibration-frame-toggle">
+                            Exclude calibration frame (row 0) from ROM and CSV export
+                        </label>
+                        <div class="calibration-frame-status" id="calibration-frame-status"></div>
+                    </div>
                     <div id="rom-list" class="rom-container scrollable">
                         <!-- Populated by JS -->
                         <div class="empty-list-placeholder">No ROM calculated yet</div>
