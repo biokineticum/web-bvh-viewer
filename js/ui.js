@@ -17,6 +17,13 @@ document.addEventListener('DOMContentLoaded', () => {
     // Active selections
     let selectedJoint = "";
 
+    // Prepended calibration / T-pose frame (row 0) handling. Off by default.
+    let skipCalibrationFrame = false;
+    let calibrationScope = null;
+    const calibrationControl = document.getElementById('calibration-frame-control');
+    const skipCalibrationToggle = document.getElementById('skip-calibration-frame-toggle');
+    const calibrationStatus = document.getElementById('calibration-frame-status');
+
     // --- Biomechanical Graphs State ---
     let analyticsChart = null;
     let graphSelectedJoint = "";
@@ -175,6 +182,9 @@ document.addEventListener('DOMContentLoaded', () => {
             if (parsed) {
                 bvhData = parsed;
                 kinematics = solveKinematics(bvhData);
+                skipCalibrationFrame = false;
+                if (skipCalibrationToggle) skipCalibrationToggle.checked = false;
+                updateCalibrationScope();
                 
                 // Reset playback states
                 currentFrame = 0;
@@ -477,6 +487,43 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+
+    /** Recomputes which source rows feed ROM and CSV export. */
+    function updateCalibrationScope() {
+        if (!bvhData) {
+            calibrationScope = null;
+            return;
+        }
+        calibrationScope = calibrationFrameScope(bvhData, skipCalibrationFrame);
+        const det = calibrationScope.detection;
+        if (calibrationControl) {
+            calibrationControl.hidden = false;
+        }
+        if (skipCalibrationToggle) {
+            skipCalibrationToggle.disabled = !det.flagged;
+        }
+        if (calibrationStatus) {
+            if (!det.flagged) {
+                calibrationStatus.textContent = `Row 0 not flagged as a calibration frame. ROM and CSV use all ${bvhData.frameCount} rows.`;
+            } else if (calibrationScope.calibrationFrameExcluded) {
+                calibrationStatus.textContent = `Row 0 flagged (${det.detection}) and excluded: ROM and CSV use ${calibrationScope.analysedRows} motion rows, source frames 1-${bvhData.frameCount - 1}; time_s = 0.0 at source frame 1.`;
+            } else {
+                calibrationStatus.textContent = `Row 0 flagged as a likely prepended calibration frame (${det.detection}). ROM and CSV currently use all ${bvhData.frameCount} rows.`;
+            }
+        }
+    }
+
+    if (skipCalibrationToggle) {
+        skipCalibrationToggle.addEventListener('change', () => {
+            skipCalibrationFrame = skipCalibrationToggle.checked;
+            updateCalibrationScope();
+            if (bvhData && kinematics) {
+                rebuildRomList();
+                updateUIForFrame(currentFrame);
+            }
+        });
+    }
+
     /**
      * Populates biomechanical Range of Motion telemetry
      */
@@ -489,9 +536,22 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
+        const excludeCal = Boolean(calibrationScope && calibrationScope.calibrationFrameExcluded);
+        const romStart = excludeCal ? calibrationScope.firstSourceFrame : 0;
         keys.forEach(key => {
-            const min = kinematics.rom[key][0];
-            const max = kinematics.rom[key][1];
+            let min = kinematics.rom[key][0];
+            let max = kinematics.rom[key][1];
+            if (excludeCal) {
+                min = Infinity;
+                max = -Infinity;
+                for (let f = romStart; f < kinematics.anatomicalAngles.length; f++) {
+                    const val = kinematics.anatomicalAngles[f][key];
+                    if (val !== undefined && val !== null) {
+                        if (val < min) min = val;
+                        if (val > max) max = val;
+                    }
+                }
+            }
             const range = max - min;
             
             // Nice human readable label
@@ -527,7 +587,12 @@ document.addEventListener('DOMContentLoaded', () => {
         
         frameCounter.textContent = `FRAME ${frameIndex} / ${bvhData.frameCount - 1}`;
         
-        const curSeconds = frameIndex * bvhData.frameTime;
+        let curSeconds = frameIndex * bvhData.frameTime;
+        if (calibrationScope && calibrationScope.calibrationFrameExcluded) {
+            // Time starts at 0.0 on the first motion row (source frame 1).
+            curSeconds = Math.max(0, calibrationScope.timeForSourceFrame(frameIndex));
+            frameCounter.textContent = `FRAME ${frameIndex} / ${bvhData.frameCount - 1} (SOURCE ROW ${frameIndex}${frameIndex === 0 ? ', CALIBRATION' : ''})`;
+        }
         timeCurrent.textContent = formatTime(curSeconds);
 
         // 2. Render 3D Frame state
@@ -866,6 +931,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const rows = [];
             
             // Build columns header
+            const scope = calibrationScope || calibrationFrameScope(bvhData, false);
             const header = ['Frame'];
             bvhData.jointOrder.forEach(name => {
                 header.push(`${name}_pos_X`, `${name}_pos_Y`, `${name}_pos_Z`);
@@ -879,10 +945,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 header.push(key);
             });
 
+            header.push('source_frame', 'time_s', 'calibration_frame_excluded');
+
             rows.push(header.join(','));
 
             // Compile rows per frame
-            for (let f = 0; f < bvhData.frameCount; f++) {
+            for (let f = scope.firstSourceFrame; f < bvhData.frameCount; f++) {
+                // Frame keeps the original 0-based row index from the BVH file.
                 const row = [f];
                 
                 bvhData.jointOrder.forEach(name => {
@@ -901,6 +970,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     const angleVal = angles[key];
                     row.push(angleVal !== undefined ? angleVal.toFixed(4) : '');
                 });
+
+                // Appended at the end so existing column positions stay unchanged.
+                row.push(f, scope.timeForSourceFrame(f).toFixed(6), scope.calibrationFrameExcluded ? 'true' : 'false');
 
                 rows.push(row.join(','));
             }

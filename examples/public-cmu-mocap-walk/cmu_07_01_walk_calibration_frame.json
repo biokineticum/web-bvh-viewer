@@ -1,0 +1,7 @@
+{
+  "input_file": "cmu_07_01_walk.bvh",
+  "source_rows": 317,
+  "row0_likely_prepended_calibration_frame": true,
+  "detection": "cmu_prepended_calibration_pose",
+  "reason": "row 0 equals the fixed CMU calibration pose (LeftUpLeg.Zrotation -21, RightUpLeg.Zrotation 21, Neck.Xrotation -16, Neck1.Xrotation 21, Head.Xrotation 11, LeftArm.Zrotation -8, RightArm.Zrotation 8, other rotations 0); root position equals row 1"
+}

@@ -21,3 +21,36 @@
   - `RightLeg.Xrotation` ROM: **68.77°**
 
 ![CMU 07_01 Walk Kinematics](cmu_07_01_walk_kinematics.png)
+
+## Prepended calibration frame (row 0)
+
+Bruce Hahne's CMU BVH conversion prepends a calibration pose as motion **row 0**. In `cmu_07_01_walk.bvh` row 0 is **not** all zeros: most rotation channels are 0, but seven carry fixed offsets (`LeftUpLeg.Zrotation` −21, `RightUpLeg.Zrotation` 21, `Neck.Xrotation` −16, `Neck1.Xrotation` 21, `Head.Xrotation` 11, `LeftArm.Zrotation` −8, `RightArm.Zrotation` 8), and the root position is copied from row 1. It is a reference pose, not a recorded motion sample.
+
+Thanks to `astra-fieldnotes` on The Colony for reproducing the `07_01` walk ranges and pointing this out.
+
+After loading a BVH file, the ROM panel shows whether row 0 was flagged. The checkbox **Exclude calibration frame (row 0) from ROM and CSV export** is off by default, so the viewer behaves as before. When it is on and row 0 is flagged:
+
+- the ROM list is computed from source frames 1 onward;
+- the CSV export starts at source frame 1 and adds `source_frame`, `time_s` and `calibration_frame_excluded`; `Frame` and `source_frame` keep the original 0-based row index from the BVH file, and `time_s` is 0.0 at source frame 1;
+- the timeline still lets you view row 0, labelled as the calibration row.
+
+Raw Euler channel ranges for `cmu_07_01_walk.bvh` (`cmu_07_01_walk_raw_euler_ranges.csv`, in BVH channel order). These are **raw Euler channels in degrees**, not anatomical joint angles or anatomical range of motion:
+
+| Raw Euler channel | All 317 rows | 316 motion rows (row 0 excluded) |
+| --- | --- | --- |
+| `LeftLeg.Xrotation` range | **71.42°** | **71.42°** (unchanged) |
+| `RightLeg.Xrotation` range | **68.77°** | **68.77°** (unchanged) |
+| `LeftArm.Zrotation` range | 81.51° | 8.28° |
+| `RightArm.Zrotation` range | 74.83° | 9.97° |
+
+The knee-channel ranges do not change, but 27 of the 93 rotation channels do (mostly arms, hands, neck and head).
+
+The viewer's own ROM list shows anatomical flexion angles computed from joint positions, which are a different quantity from the raw Euler channels above. For this walk, the displayed knee flexion sweep is 69.9° (right) and 72.5° (left), both with all rows and with row 0 excluded. For comparison, on CMU `13_39.bvh` (jump, in `biokineticum/biomechanics-lab-skills`) the raw Euler knee-channel ranges are 106.37° / 112.26° over all 352 rows and 96.34° / 99.86° over the 351 motion rows.
+
+`cmu_07_01_walk_calibration_frame.json` records the detection result for this file.
+
+Regression tests (Node.js, no dependencies; the `13_39` jump file is read from a checkout of `biokineticum/biomechanics-lab-skills` placed next to this repository):
+
+```bash
+node --test tests/*.js
+```
