@@ -57,6 +57,8 @@ node --test tests/*.js
 
 ## Automatic detection of leading calibration / T-pose frames
 
+Usage instructions, the detection rule and risks and limitations: [CALIBRATION_FRAME_DETECTION.md](../../CALIBRATION_FRAME_DETECTION.md).
+
 The viewer now detects a **block of leading calibration / T-pose rows** automatically (0, 1 or several rows) and, by default, leaves that block out of the ROM list and the CSV export.
 
 **Detection rule** (rotation channels only; angles compared modulo 360°, so Euler wrap-around is not treated as a jump):
