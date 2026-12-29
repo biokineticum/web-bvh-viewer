@@ -83,7 +83,7 @@ test('jump 13_39: knee raw Euler channel ranges 352 rows vs 351 motion rows', ()
     assert.strictEqual(rr.motionRowsMinDeg, 12.4);
 });
 
-test('scope: default keeps all rows; skip excludes flagged row 0, keeps source frames, resets time', () => {
+test('scope: keep mode (boolean false) keeps all rows; manual skip (boolean true) excludes flagged row 0, keeps source frames, resets time', () => {
     const d = load(JUMP);
     const def = parser.calibrationFrameScope(d, false);
     assert.strictEqual(def.calibrationFrameExcluded, false);

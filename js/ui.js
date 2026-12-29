@@ -17,8 +17,12 @@ document.addEventListener('DOMContentLoaded', () => {
     // Active selections
     let selectedJoint = "";
 
-    // Prepended calibration / T-pose frame (row 0) handling. Off by default.
+    // Leading calibration / T-pose frames: detected automatically and excluded by default.
+    // keepCalibrationFrames disables automatic detection; skipCalibrationFrame is the
+    // earlier manual option (exclude row 0 only) and applies only when auto is disabled.
+    let keepCalibrationFrames = false;
     let skipCalibrationFrame = false;
+    const keepCalibrationToggle = document.getElementById('keep-calibration-frames-toggle');
     let calibrationScope = null;
     const calibrationControl = document.getElementById('calibration-frame-control');
     const skipCalibrationToggle = document.getElementById('skip-calibration-frame-toggle');
@@ -183,7 +187,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 bvhData = parsed;
                 kinematics = solveKinematics(bvhData);
                 skipCalibrationFrame = false;
+                keepCalibrationFrames = false;
                 if (skipCalibrationToggle) skipCalibrationToggle.checked = false;
+                if (keepCalibrationToggle) keepCalibrationToggle.checked = false;
                 updateCalibrationScope();
                 
                 // Reset playback states
@@ -489,28 +495,62 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
     /** Recomputes which source rows feed ROM and CSV export. */
+    function calibrationMode() {
+        if (!keepCalibrationFrames) return 'auto';
+        return skipCalibrationFrame ? 'manual' : 'keep';
+    }
+
+    /** Recomputes which source rows feed ROM and CSV export. */
     function updateCalibrationScope() {
         if (!bvhData) {
             calibrationScope = null;
             return;
         }
-        calibrationScope = calibrationFrameScope(bvhData, skipCalibrationFrame);
+        calibrationScope = calibrationFrameScope(bvhData, calibrationMode());
         const det = calibrationScope.detection;
+        const lead = calibrationScope.leadingDetection;
+        const detected = calibrationScope.detectedLeadingCalibrationFrames;
+        const n = bvhData.frameCount;
         if (calibrationControl) {
             calibrationControl.hidden = false;
         }
+        if (keepCalibrationToggle) {
+            keepCalibrationToggle.disabled = detected === 0 && !det.flagged;
+        }
         if (skipCalibrationToggle) {
-            skipCalibrationToggle.disabled = !det.flagged;
+            skipCalibrationToggle.disabled = !keepCalibrationFrames || !det.flagged;
         }
         if (calibrationStatus) {
-            if (!det.flagged) {
-                calibrationStatus.textContent = `Row 0 not flagged as a calibration frame. ROM and CSV use all ${bvhData.frameCount} rows.`;
-            } else if (calibrationScope.calibrationFrameExcluded) {
-                calibrationStatus.textContent = `Row 0 flagged (${det.detection}) and excluded: ROM and CSV use ${calibrationScope.analysedRows} motion rows, source frames 1-${bvhData.frameCount - 1}; time_s = 0.0 at source frame 1.`;
+            const plural = detected === 1 ? '' : 's';
+            const head = detected > 0
+                ? `Automatic detection: ${detected} leading calibration frame${plural} (source row${plural} 0-${detected - 1}). `
+                : `Automatic detection: 0 leading calibration frames (${lead.reason}). `;
+            const first = calibrationScope.firstSourceFrame;
+            if (calibrationScope.calibrationFrameExcluded) {
+                const how = calibrationScope.calibrationMode === 'manual' ? 'manual option' : 'automatic detection';
+                calibrationStatus.textContent = head + `${how}: ROM and CSV use ${calibrationScope.analysedRows} motion rows, source frames ${first}-${n - 1}; time_s = 0.0 at source frame ${first}.`;
+            } else if (calibrationScope.calibrationMode === 'auto') {
+                calibrationStatus.textContent = head + `ROM and CSV use all ${n} rows.`;
             } else {
-                calibrationStatus.textContent = `Row 0 flagged as a likely prepended calibration frame (${det.detection}). ROM and CSV currently use all ${bvhData.frameCount} rows.`;
+                calibrationStatus.textContent = head + `Automatic detection disabled: ROM and CSV use all ${n} rows.` +
+                    (det.flagged ? ' Row 0 is flagged; the manual option can exclude it.' : '');
             }
         }
+    }
+
+    if (keepCalibrationToggle) {
+        keepCalibrationToggle.addEventListener('change', () => {
+            keepCalibrationFrames = keepCalibrationToggle.checked;
+            if (!keepCalibrationFrames) {
+                skipCalibrationFrame = false;
+                if (skipCalibrationToggle) skipCalibrationToggle.checked = false;
+            }
+            updateCalibrationScope();
+            if (bvhData && kinematics) {
+                rebuildRomList();
+                updateUIForFrame(currentFrame);
+            }
+        });
     }
 
     if (skipCalibrationToggle) {
@@ -589,9 +629,10 @@ document.addEventListener('DOMContentLoaded', () => {
         
         let curSeconds = frameIndex * bvhData.frameTime;
         if (calibrationScope && calibrationScope.calibrationFrameExcluded) {
-            // Time starts at 0.0 on the first motion row (source frame 1).
+            // Time starts at 0.0 on the first analysed motion row.
             curSeconds = Math.max(0, calibrationScope.timeForSourceFrame(frameIndex));
-            frameCounter.textContent = `FRAME ${frameIndex} / ${bvhData.frameCount - 1} (SOURCE ROW ${frameIndex}${frameIndex === 0 ? ', CALIBRATION' : ''})`;
+            const cal = frameIndex < calibrationScope.firstSourceFrame ? ', CALIBRATION' : '';
+            frameCounter.textContent = `FRAME ${frameIndex} / ${bvhData.frameCount - 1} (SOURCE ROW ${frameIndex}${cal})`;
         }
         timeCurrent.textContent = formatTime(curSeconds);
 
@@ -931,7 +972,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const rows = [];
             
             // Build columns header
-            const scope = calibrationScope || calibrationFrameScope(bvhData, false);
+            const scope = calibrationScope || calibrationFrameScope(bvhData, 'auto');
             const header = ['Frame'];
             bvhData.jointOrder.forEach(name => {
                 header.push(`${name}_pos_X`, `${name}_pos_Y`, `${name}_pos_Z`);

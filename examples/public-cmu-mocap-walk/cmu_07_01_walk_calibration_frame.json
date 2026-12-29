@@ -3,5 +3,20 @@
   "source_rows": 317,
   "row0_likely_prepended_calibration_frame": true,
   "detection": "cmu_prepended_calibration_pose",
-  "reason": "row 0 equals the fixed CMU calibration pose (LeftUpLeg.Zrotation -21, RightUpLeg.Zrotation 21, Neck.Xrotation -16, Neck1.Xrotation 21, Head.Xrotation 11, LeftArm.Zrotation -8, RightArm.Zrotation 8, other rotations 0); root position equals row 1"
+  "reason": "row 0 equals the fixed CMU calibration pose (LeftUpLeg.Zrotation -21, RightUpLeg.Zrotation 21, Neck.Xrotation -16, Neck1.Xrotation 21, Head.Xrotation 11, LeftArm.Zrotation -8, RightArm.Zrotation 8, other rotations 0); root position equals row 1",
+  "auto_detection": {
+    "detected_leading_calibration_frames": 1,
+    "detection": "leading_rest_pose_block_followed_by_channel_jump",
+    "reason": "source rows 0-0 are rest / T-pose frames; 60.2% of rotation channels change by > 2 deg from source row 0 to 1 (typical motion step: 3.2%)",
+    "rule": "leading rows in which >= 80% of rotation channels are within 2 deg of 0 (skeleton rest / T-pose) and, after row 0, >= 95% of rotation channels are within 1 deg of row 0; accepted only if the step to the next row changes > 2 deg in >= 25% of rotation channels and that fraction is >= 3x the median fraction of the next 30 motion steps (angles compared modulo 360 deg)",
+    "jump_changed_channel_fraction": 0.6022,
+    "typical_motion_changed_channel_fraction": 0.0323
+  },
+  "default_scope": {
+    "calibration_mode": "auto",
+    "excluded_leading_rows": 1,
+    "analysed_rows": 316,
+    "first_analysed_source_frame": 1,
+    "time_origin": "time_s = 0.0 at source frame 1"
+  }
 }
