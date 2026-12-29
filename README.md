@@ -12,7 +12,7 @@ Live demo (if deployed): [web-bvh-viewer.vercel.app](https://web-bvh-viewer.verc
 - Linear kinematics (position, velocity, acceleration) and joint angle / ROM summaries
 - Dual-axis velocity & acceleration charts with scrubbing
 - CSV export of frame-wise metrics
-- Detection of a prepended calibration / T-pose frame (row 0, e.g. in Bruce Hahne's CMU Mocap BVH conversion) with an optional **Exclude calibration frame (row 0)** checkbox for the ROM list and CSV export; see [examples/public-cmu-mocap-walk](examples/public-cmu-mocap-walk/)
+- Detection of a prepended calibration / T-pose frame (row 0, e.g. in Bruce Hahne's CMU Mocap BVH conversion) with automatic detection of leading calibration / T-pose frames (0, 1 or several rows), excluded by default from the ROM list and CSV export; a **Keep calibration frames** checkbox disables it, and the earlier manual **Exclude calibration frame (row 0)** option remains available; see [examples/public-cmu-mocap-walk](examples/public-cmu-mocap-walk/); usage instructions, the detection rule and risks: [CALIBRATION_FRAME_DETECTION.md](CALIBRATION_FRAME_DETECTION.md)
 
 ## Quick start
 

@@ -265,8 +265,13 @@ function updateJointMatrices(joint, frameData, jointsMap) {
  * Head.Xrotation 11, LeftArm.Zrotation -8, RightArm.Zrotation 8), and the root
  * position is copied from row 1. Other tools prepend an all-zero-rotation bind pose.
  *
- * Detection only flags row 0. Nothing is removed unless the user enables
- * "Exclude calibration frame" (skipCalibrationFrame).
+ * Row-0 detection only flags row 0.
+ *
+ * detectLeadingCalibrationFrames() additionally finds a block of leading
+ * calibration / T-pose rows (0, 1 or several). By default the viewer excludes
+ * that block from the ROM list and the CSV export (automatic detection).
+ * "Keep calibration frames" analyses all rows; the earlier checkbox
+ * "Exclude calibration frame (row 0)" remains available as a manual option.
  */
 const CMU_CALIBRATION_POSE = {
     "LeftUpLeg.Zrotation": -21.0,
@@ -336,18 +341,146 @@ function detectCalibrationFrame(bvhData) {
     return { flagged: false, detection: "none", reason: "row 0 does not match a known prepended calibration pose" };
 }
 
+
+/**
+ * Automatic detection of leading calibration / T-pose frames (0, 1 or several).
+ *
+ * Rule (rotation channels only; angles compared modulo 360 degrees so that
+ * Euler wrap-around such as 179 -> -179 is not treated as a jump):
+ * 1. Rest-pose frame: at least 80% of the rotation channels are within 2 deg of
+ *    0. BVH rotations are relative to the skeleton rest pose, normally a T-pose
+ *    (arms out to the sides) for human skeletons. The fixed CMU calibration pose
+ *    (seven offsets, the largest 21 deg) still has about 92% of channels near 0.
+ * 2. Leading block: count the leading rows that are rest-pose frames and, from
+ *    the second row on, are near-identical to row 0 (at least 95% of rotation
+ *    channels within 1 deg of row 0). Stop at the first row that fails.
+ * 3. Discontinuity: the block is accepted only if the step from its last row to
+ *    the next row changes more than 2 deg in at least 25% of the rotation
+ *    channels, and that fraction is at least 3x the typical (median) fraction
+ *    over the next 30 steps of the motion.
+ * The block must be followed by at least one motion row.
+ */
+const LEADING_CALIBRATION_PARAMS = {
+    restPoseTolDeg: 2.0,
+    restPoseMinFraction: 0.80,
+    blockSameTolDeg: 1.0,
+    blockSameMinFraction: 0.95,
+    jumpChannelDeg: 2.0,
+    jumpMinFraction: 0.25,
+    jumpRatio: 3.0,
+    motionWindow: 30
+};
+const LEADING_CALIBRATION_RULE =
+    "leading rows in which >= 80% of rotation channels are within 2 deg of 0 (skeleton rest / T-pose) " +
+    "and, after row 0, >= 95% of rotation channels are within 1 deg of row 0; accepted only if the step " +
+    "to the next row changes > 2 deg in >= 25% of rotation channels and that fraction is >= 3x the median " +
+    "fraction of the next 30 motion steps (angles compared modulo 360 deg)";
+
+function angleDiff(a, b) {
+    const d = Math.abs(a - b) % 360;
+    return Math.min(d, 360 - d);
+}
+
+function median(values) {
+    if (!values.length) return 0;
+    const v = values.slice().sort((a, b) => a - b);
+    const mid = Math.floor(v.length / 2);
+    return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+}
+
+function round4(x) {
+    return Math.round(x * 10000) / 10000;
+}
+
+function detectLeadingCalibrationFrames(bvhData) {
+    const P = LEADING_CALIBRATION_PARAMS;
+    const rows = (bvhData && bvhData.motionData) || [];
+    const n = rows.length;
+    const info = {
+        detectedFrames: 0,
+        detection: "none",
+        reason: "",
+        rule: LEADING_CALIBRATION_RULE,
+        leadingRestPoseRows: 0
+    };
+    const rot = bvhData ? listBVHChannels(bvhData).filter(c => c.channel.toLowerCase().endsWith("rotation")) : [];
+    if (n < 2 || rot.length === 0) {
+        info.reason = "fewer than 2 motion rows or no rotation channels";
+        return info;
+    }
+    const nr = rot.length;
+    const restFraction = row => rot.filter(c => angleDiff(row[c.index], 0) <= P.restPoseTolDeg).length / nr;
+    const sameFraction = (a, b, tol) => rot.filter(c => angleDiff(a[c.index], b[c.index]) <= tol).length / nr;
+    const changedFraction = (a, b) => rot.filter(c => angleDiff(a[c.index], b[c.index]) > P.jumpChannelDeg).length / nr;
+
+    let block = 0;
+    while (block < n) {
+        if (restFraction(rows[block]) < P.restPoseMinFraction) break;
+        if (block > 0 && sameFraction(rows[block], rows[0], P.blockSameTolDeg) < P.blockSameMinFraction) break;
+        block++;
+    }
+    info.leadingRestPoseRows = block;
+    if (block === 0) {
+        info.reason = "row 0 is not a rest / T-pose frame";
+        return info;
+    }
+    if (block >= n) {
+        info.reason = "every row is a rest / T-pose frame; nothing trimmed";
+        return info;
+    }
+    const jump = changedFraction(rows[block], rows[block - 1]);
+    const steps = [];
+    for (let i = block; i < Math.min(n - 1, block + P.motionWindow); i++) {
+        steps.push(changedFraction(rows[i + 1], rows[i]));
+    }
+    const typical = median(steps);
+    info.jumpChangedChannelFraction = round4(jump);
+    info.typicalMotionChangedChannelFraction = round4(typical);
+    const pct = x => (x * 100).toFixed(1) + "%";
+    if (jump >= P.jumpMinFraction && jump >= P.jumpRatio * typical) {
+        info.detectedFrames = block;
+        info.detection = "leading_rest_pose_block_followed_by_channel_jump";
+        info.reason = `source rows 0-${block - 1} are rest / T-pose frames` +
+            (block > 1 ? " near-identical to row 0" : "") +
+            `; ${pct(jump)} of rotation channels change by > ${P.jumpChannelDeg} deg from source row ${block - 1} to ${block} (typical motion step: ${pct(typical)})`;
+        return info;
+    }
+    info.reason = `${block} leading rest / T-pose row(s) found, but the step to source row ${block} is not a discontinuity (${pct(jump)} of rotation channels changed; typical motion step ${pct(typical)})`;
+    return info;
+}
+
 /**
  * Describes which source rows are analysed.
  * sourceFrame is always the 0-based row index in the BVH MOTION block.
- * When the calibration frame is excluded, time starts at 0.0 on source frame 1.
+ *
+ * mode:
+ *   "auto" (default when omitted): exclude the automatically detected leading
+ *       calibration rows; time starts at 0.0 on the first motion row.
+ *   "keep": analyse all rows.
+ *   "manual": earlier manual option: exclude row 0 only if it was flagged.
+ * For backward compatibility a boolean is accepted: true = "manual",
+ * false = "keep" (the earlier default).
  */
-function calibrationFrameScope(bvhData, skipCalibrationFrame) {
+function calibrationFrameScope(bvhData, mode) {
+    if (mode === true) mode = "manual";
+    else if (mode === false) mode = "keep";
+    else if (mode === undefined || mode === null) mode = "auto";
+    if (!["auto", "keep", "manual"].includes(mode)) {
+        throw new Error("Unknown calibration mode: " + mode);
+    }
     const detection = detectCalibrationFrame(bvhData);
-    const excluded = Boolean(skipCalibrationFrame && detection.flagged);
-    const firstSourceFrame = excluded ? 1 : 0;
+    const leading = detectLeadingCalibrationFrames(bvhData);
+    let firstSourceFrame = 0;
+    if (mode === "auto") firstSourceFrame = leading.detectedFrames;
+    else if (mode === "manual") firstSourceFrame = detection.flagged ? 1 : 0;
+    const excluded = firstSourceFrame > 0;
     return {
         detection: detection,
+        leadingDetection: leading,
+        detectedLeadingCalibrationFrames: leading.detectedFrames,
+        calibrationMode: mode,
         calibrationFrameExcluded: excluded,
+        excludedLeadingRows: firstSourceFrame,
         firstSourceFrame: firstSourceFrame,
         analysedRows: bvhData.motionData.length - firstSourceFrame,
         sourceRows: bvhData.motionData.length,
@@ -364,12 +497,11 @@ function round2(x) {
 
 /**
  * Raw Euler channel ranges (degrees, as stored in the BVH) for every rotation
- * channel, for all rows and for motion rows (row 0 excluded when flagged).
+ * channel, for all rows and for motion rows (detected leading calibration rows excluded).
  * These are raw Euler channels, not anatomical joint angles or anatomical ROM.
  */
 function rawEulerChannelRanges(bvhData) {
-    const detection = detectCalibrationFrame(bvhData);
-    const start = detection.flagged ? 1 : 0;
+    const start = detectLeadingCalibrationFrames(bvhData).detectedFrames;
     const rows = bvhData.motionData;
     return listBVHChannels(bvhData)
         .filter(c => c.channel.toLowerCase().endsWith("rotation"))
@@ -400,6 +532,7 @@ if (typeof module !== "undefined" && module.exports) {
         parseBVH,
         listBVHChannels,
         detectCalibrationFrame,
+        detectLeadingCalibrationFrames,
         calibrationFrameScope,
         rawEulerChannelRanges
     };

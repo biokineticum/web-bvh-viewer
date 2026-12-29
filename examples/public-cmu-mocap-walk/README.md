@@ -28,7 +28,7 @@ Bruce Hahne's CMU BVH conversion prepends a calibration pose as motion **row 0**
 
 Thanks to `astra-fieldnotes` on The Colony for reproducing the `07_01` walk ranges and pointing this out.
 
-After loading a BVH file, the ROM panel shows whether row 0 was flagged. The checkbox **Exclude calibration frame (row 0) from ROM and CSV export** is off by default, so the viewer behaves as before. When it is on and row 0 is flagged:
+The description below is the earlier row-0 handling. After loading a BVH file, the ROM panel showed whether row 0 was flagged. The checkbox **Exclude calibration frame (row 0) from ROM and CSV export** was off by default. Since automatic detection was added (see below), leading calibration frames are excluded by default. When it is on and row 0 is flagged:
 
 - the ROM list is computed from source frames 1 onward;
 - the CSV export starts at source frame 1 and adds `source_frame`, `time_s` and `calibration_frame_excluded`; `Frame` and `source_frame` keep the original 0-based row index from the BVH file, and `time_s` is 0.0 at source frame 1;
@@ -54,3 +54,38 @@ Regression tests (Node.js, no dependencies; the `13_39` jump file is read from a
 ```bash
 node --test tests/*.js
 ```
+
+## Automatic detection of leading calibration / T-pose frames
+
+Usage instructions, the detection rule and risks and limitations: [CALIBRATION_FRAME_DETECTION.md](../../CALIBRATION_FRAME_DETECTION.md).
+
+The viewer now detects a **block of leading calibration / T-pose rows** automatically (0, 1 or several rows) and, by default, leaves that block out of the ROM list and the CSV export.
+
+**Detection rule** (rotation channels only; angles compared modulo 360°, so Euler wrap-around is not treated as a jump):
+
+1. **Rest / T-pose frame:** at least 80% of the rotation channels are within 2° of 0. BVH rotations are relative to the skeleton rest pose, normally a T-pose for human skeletons. The fixed CMU calibration pose still has about 92% of its rotation channels near 0.
+2. **Leading block:** count the leading rows that are rest / T-pose frames and, from the second row on, are near-identical to row 0 (at least 95% of rotation channels within 1° of row 0).
+3. **Discontinuity:** the block is accepted only if the step to the next row changes more than 2° in at least 25% of the rotation channels, and that fraction is at least 3× the median fraction over the next 30 motion steps.
+
+| File | Leading calibration frames detected |
+| --- | --- |
+| `cmu_07_01_walk.bvh` (CMU) | **1** (source row 0) |
+| CMU `13_39.bvh` jump (in `biokineticum/biomechanics-lab-skills`) | **1** (source row 0) |
+| Derived copies of `07_01` and `13_39` with row 0 removed | **0** |
+| Derived copy of `13_39` with row 0 repeated (3 leading calibration rows) | **3** |
+| `squat.bvh` (Axis Studio export, in `biokineticum/biomechanics-lab-skills`) | **1** |
+| `squat_one_rep.bvh` (clip without the bind pose) | **0** |
+
+The derived copies are made from the real CMU files only by deleting or repeating row 0; they are test fixtures, not separate recordings.
+
+After loading a file, the ROM panel shows the detected count, for example `Automatic detection: 1 leading calibration frame (source row 0-0)`.
+
+- **Default (automatic detection):** the ROM list and CSV export use the rows after the detected block. `Frame` and `source_frame` keep the original 0-based row index, and `time_s` starts at 0.0 on the first motion row. For `07_01` this gives 316 rows starting at source frame 1, the same as the earlier manual exclusion of row 0.
+- **Keep calibration frames (disable automatic detection):** every row is used.
+- **Manual: exclude calibration frame (row 0) only:** the earlier manual option, available when automatic detection is disabled; excludes row 0 only if it was flagged.
+
+The timeline still lets you view the calibration rows, labelled as calibration.
+
+`cmu_07_01_walk_calibration_frame.json` now also records the automatic detection result and the default scope.
+
+**Limitations.** A recording that really starts with the subject holding a T-pose, followed by a sudden movement of many joints, could be trimmed; tick **Keep calibration frames** in that case. A prepended pose far from the rest pose would not be found.

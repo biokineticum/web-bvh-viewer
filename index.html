@@ -273,9 +273,13 @@
                 <div class="biomech-section">
                     <div class="section-title">RANGE OF MOTION (ROM)</div>
                     <div class="calibration-frame-control" id="calibration-frame-control" hidden>
-                        <label for="skip-calibration-frame-toggle" title="Row 0 of some BVH files (for example Bruce Hahne's CMU Mocap conversion) is a prepended calibration / T-pose, not a motion sample.">
-                            <input type="checkbox" id="skip-calibration-frame-toggle">
-                            Exclude calibration frame (row 0) from ROM and CSV export
+                        <label for="keep-calibration-frames-toggle" title="By default, leading calibration / T-pose rows are detected automatically (0, 1 or several rows) and left out of the ROM list and CSV export.">
+                            <input type="checkbox" id="keep-calibration-frames-toggle">
+                            Keep calibration frames (disable automatic detection)
+                        </label>
+                        <label for="skip-calibration-frame-toggle" title="Manual option kept for compatibility: exclude row 0 only, and only if row 0 is flagged. Used only when automatic detection is disabled.">
+                            <input type="checkbox" id="skip-calibration-frame-toggle" disabled>
+                            Manual: exclude calibration frame (row 0) only
                         </label>
                         <div class="calibration-frame-status" id="calibration-frame-status"></div>
                     </div>
